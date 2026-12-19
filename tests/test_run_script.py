@@ -42,3 +42,26 @@ def test_run_writes_one_log_with_model_timings_and_both_parts(run_module, tmp_pa
 def test_unknown_model_is_rejected_by_argparse(run_module, tmp_path):
     with pytest.raises(SystemExit):
         run_module.main(["--model", "nope", "--runs-dir", str(tmp_path)])
+
+
+def test_a_model_that_can_resume_gets_a_checkpoint_path(run_module, tmp_path):
+    seen = []
+
+    class Resumable(PopularityRecommender):
+        name = "resumable"
+
+        def __init__(self, checkpoint=None):
+            super().__init__()
+            seen.append(checkpoint)
+
+    RecommenderMeta._registry["resumable"] = Resumable
+    old = tmp_path / "ckpt" / "resumable.pt"
+    old.parent.mkdir()
+    old.write_text("stale")
+    args = ["--model", "resumable", "--runs-dir", str(tmp_path / "runs")]
+    args += ["--checkpoint-dir", str(old.parent)]
+    run_module.main(args)
+    assert seen == [old]
+    assert old.exists()  # kept: the next run resumes from it
+    run_module.main([*args, "--fresh"])
+    assert not old.exists()

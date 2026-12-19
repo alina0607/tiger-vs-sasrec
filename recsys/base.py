@@ -3,7 +3,7 @@
 The hierarchy branches where the TIGER paper separates two ways of retrieving
 items. `ScoringRecommender` scores every item and returns the top k
 (popularity, SASRec). `GenerativeRecommender` writes the Semantic ID of the
-next item one code at a time (TIGER); it is a shell until step 11.
+next item one code at a time (TIGER).
 
 Item ids are column indices: column `j` of a score matrix is item `j`.
 """
@@ -17,6 +17,7 @@ import torch
 from recsys.config import ModelConfig
 from recsys.data import Split
 from recsys.registry import RecommenderMeta
+from recsys.semantic_ids import SemanticIdTokenizer
 
 # One user's interaction history: item ids, oldest first.
 History = Sequence[int]
@@ -101,12 +102,15 @@ class ScoringRecommender(Recommender):
 class GenerativeRecommender(Recommender):
     """Recommender that writes the next item's Semantic ID instead of scoring items.
 
-    Planned for step 11, together with TIGER. `recommend` will become the
-    shared template here, as it is in `ScoringRecommender`: `generate` the
-    `k` most likely IDs with beam search, turn each back into an item with
-    the tokenizer, and skip IDs that no item has (the paper's Section 4.5)
-    and items already in the history. Until then it stays abstract.
+    Subclasses implement `generate`; turning the IDs back into items with
+    the tokenizer and checking them is shared here, as ranking is shared in
+    `ScoringRecommender`.
+
+    Attributes:
+        tokenizer: Turns items into Semantic IDs and back.
     """
+
+    tokenizer: SemanticIdTokenizer
 
     @abstractmethod
     def generate(
@@ -114,6 +118,35 @@ class GenerativeRecommender(Recommender):
     ) -> list[list[tuple[int, ...]]]:
         """Write the `k` most likely next Semantic IDs for each history.
 
+        Only IDs of items that are not in the history count, so the result
+        can be compared with a `ScoringRecommender`, which removes them too.
+
         Returns:
             One list of `k` Semantic IDs per history, most likely first.
         """
+
+    def recommend(self, histories: Sequence[History], k: int) -> list[list[int]]:
+        """Return the items behind the `k` most likely Semantic IDs.
+
+        Raises:
+            ValueError: If `generate` returns a list of the wrong length, an
+                ID that no item has (the paper's Section 4.5), an item already
+                in the history, or the same item twice.
+        """
+        lists = self.generate(histories, k)
+        if len(lists) != len(histories):
+            raise ValueError(
+                f"generate returned {len(lists)} lists for {len(histories)} histories"
+            )
+        out = []
+        for ids, history in zip(lists, histories, strict=True):
+            items = [self.tokenizer.decode(i) for i in ids]
+            if len(items) != k:
+                raise ValueError(f"generate returned {len(items)} IDs, expected {k}")
+            if None in items:
+                raise ValueError("generate returned an ID that no item has")
+            found = [item for item in items if item is not None]
+            if set(found) & set(history) or len(set(found)) != k:
+                raise ValueError("generate returned a seen or repeated item")
+            out.append(found)
+        return out

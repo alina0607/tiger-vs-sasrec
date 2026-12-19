@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from recsys.data import DATA_DIR, Split
 from recsys.decorators import disk_cache, timed
+from recsys.items import load_item_texts
 
 if TYPE_CHECKING:  # only for the annotation; importing it is slow and optional
     from sentence_transformers import SentenceTransformer
@@ -65,3 +67,12 @@ def _load_model(model_name: str, revision: str | None) -> "SentenceTransformer":
     else:
         device = "cpu"
     return SentenceTransformer(model_name, device=device, revision=revision)
+
+
+def item_vectors(split: Split) -> torch.Tensor:
+    """Sentence-T5 vector of every item of `split`, row `j` for item `j`.
+
+    Both steps are disk-cached, so after `scripts/embed_items.py` this needs
+    neither the download nor sentence-transformers. Reads `DATA_DIR`.
+    """
+    return embed_texts(load_item_texts(DATA_DIR, list(split.items)))

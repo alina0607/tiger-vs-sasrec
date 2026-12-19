@@ -7,13 +7,23 @@
       "module": "recsys/base.py",
       "kind": "abstract",
       "lang": "python",
-      "doc": "Recommender that writes the next item's Semantic ID instead of scoring items.\n\nPlanned for step 11, together with TIGER. `recommend` will become the\nshared template here, as it is in `ScoringRecommender`: `generate` the\n`k` most likely IDs with beam search, turn each back into an item with\nthe tokenizer, and skip IDs that no item has (the paper's Section 4.5)\nand items already in the history. Until then it stays abstract.",
-      "attributes": [],
+      "doc": "Recommender that writes the next item's Semantic ID instead of scoring items.\n\nSubclasses implement `generate`; turning the IDs back into items with\nthe tokenizer and checking them is shared here, as ranking is shared in\n`ScoringRecommender`.\n\nAttributes:\n    tokenizer: Turns items into Semantic IDs and back.",
+      "attributes": [
+        [
+          "tokenizer",
+          "SemanticIdTokenizer"
+        ]
+      ],
       "methods": [
         {
           "name": "generate",
-          "doc": "Write the `k` most likely next Semantic IDs for each history.\n\nReturns:\n    One list of `k` Semantic IDs per history, most likely first.",
-          "source": "@abstractmethod\ndef generate(\n    self, histories: Sequence[History], k: int\n) -> list[list[tuple[int, ...]]]:\n    \"\"\"Write the `k` most likely next Semantic IDs for each history.\n\n    Returns:\n        One list of `k` Semantic IDs per history, most likely first.\n    \"\"\""
+          "doc": "Write the `k` most likely next Semantic IDs for each history.\n\nOnly IDs of items that are not in the history count, so the result\ncan be compared with a `ScoringRecommender`, which removes them too.\n\nReturns:\n    One list of `k` Semantic IDs per history, most likely first.",
+          "source": "@abstractmethod\ndef generate(\n    self, histories: Sequence[History], k: int\n) -> list[list[tuple[int, ...]]]:\n    \"\"\"Write the `k` most likely next Semantic IDs for each history.\n\n    Only IDs of items that are not in the history count, so the result\n    can be compared with a `ScoringRecommender`, which removes them too.\n\n    Returns:\n        One list of `k` Semantic IDs per history, most likely first.\n    \"\"\""
+        },
+        {
+          "name": "recommend",
+          "doc": "Return the items behind the `k` most likely Semantic IDs.\n\nRaises:\n    ValueError: If `generate` returns a list of the wrong length, an\n        ID that no item has (the paper's Section 4.5), an item already\n        in the history, or the same item twice.",
+          "source": "def recommend(self, histories: Sequence[History], k: int) -> list[list[int]]:\n    \"\"\"Return the items behind the `k` most likely Semantic IDs.\n\n    Raises:\n        ValueError: If `generate` returns a list of the wrong length, an\n            ID that no item has (the paper's Section 4.5), an item already\n            in the history, or the same item twice.\n    \"\"\"\n    lists = self.generate(histories, k)\n    if len(lists) != len(histories):\n        raise ValueError(\n            f\"generate returned {len(lists)} lists for {len(histories)} histories\"\n        )\n    out = []\n    for ids, history in zip(lists, histories, strict=True):\n        items = [self.tokenizer.decode(i) for i in ids]\n        if len(items) != k:\n            raise ValueError(f\"generate returned {len(items)} IDs, expected {k}\")\n        if None in items:\n            raise ValueError(\"generate returned an ID that no item has\")\n        found = [item for item in items if item is not None]\n        if set(found) & set(history) or len(set(found)) != k:\n            raise ValueError(\"generate returned a seen or repeated item\")\n        out.append(found)\n    return out"
         }
       ]
     },
@@ -103,7 +113,7 @@
       "module": "recsys/config.py",
       "kind": "class",
       "lang": "python",
-      "doc": "The paper's RQ-VAE settings: an autoencoder whose middle is quantized.\n\nAttributes:\n    hidden: Encoder layer widths from the 768-wide input down.\n    latent: Width of the vector that is quantized.\n    beta: Weight of the commitment loss.\n    epochs: Training epochs.\n    lr: Adagrad learning rate.\n    batch_size: Items per training step.",
+      "doc": "RQ-VAE settings: the paper's network, with training changed to keep codes apart.\n\nThe layer widths, latent size, `beta` and batch size are the paper's.\nTrained as the paper says (Adagrad, learning rate 0.4, 20,000 epochs) on\nthe Sentence-T5 vectors, every item ends up on the same code. Three\nchanges fix that: the vectors are standardized per dimension before\ntraining, the optimizer is AdamW at 0.001, and for the first\n`restart_epochs` epochs a code no item picked moves onto a random\nresidual. 1,000 epochs are enough once codes stay apart.\n\nAttributes:\n    hidden: Encoder layer widths from the 768-wide input down.\n    latent: Width of the vector that is quantized.\n    beta: Weight of the commitment loss.\n    epochs: Training epochs.\n    lr: AdamW learning rate.\n    batch_size: Items per training step.\n    restart_epochs: Epochs during which unused codes are restarted.",
       "attributes": [
         [
           "hidden",
@@ -127,6 +137,10 @@
         ],
         [
           "batch_size",
+          "int"
+        ],
+        [
+          "restart_epochs",
           "int"
         ]
       ],
@@ -212,7 +226,7 @@
       "module": "recsys/config.py",
       "kind": "class",
       "lang": "python",
-      "doc": "Configuration of `TIGER`; defaults are the settings the paper reports (p6).\n\nTIGER is not written yet (step 11). These are the values the paper\nreports, kept here so the shell already says what will be built.\n\nAttributes:\n    encoder_layers: Transformer layers that read the history.\n    decoder_layers: Transformer layers that write the next Semantic ID.\n    heads: Attention heads per layer.\n    head_dim: Width of each head; 6 x 64 = 384 is wider than `d_model`,\n        as T5 allows.\n    d_model: Width of the token embeddings.\n    d_ff: Width of the feed-forward layer.\n    dropout: Dropout rate.\n    user_tokens: Users are hashed into this many tokens.\n    max_history: Most recent items the encoder reads.\n    steps: Training steps on Beauty.\n    batch_size: Sequences per training step.\n    lr: Learning rate for the first `warmup_steps`, then inverse\n        square-root decay.\n    warmup_steps: Steps at the constant learning rate.",
+      "doc": "Configuration of `TIGER`; the network's sizes are the paper's (p6).\n\nThe paper also hashes each user into one of 2,000 extra tokens. That is\nleft out here: `Recommender.recommend` receives histories, not users, so\nSASRec and TIGER see exactly the same input. The paper trains 200,000\nsteps; at about 0.8 s a step on an Apple M5 that is over 40 hours, so\ntraining stops at `steps` = 40,000 (about 9 hours) or earlier, when\nvalidation NDCG@10 has not improved for `patience` checks, as SASRec does.\n\nAttributes:\n    encoder_layers: Transformer layers that read the history.\n    decoder_layers: Transformer layers that write the next Semantic ID.\n    heads: Attention heads per layer.\n    head_dim: Width of each head; 6 x 64 = 384 is wider than `d_model`,\n        as T5 allows.\n    d_model: Width of the token embeddings.\n    d_ff: Width of the feed-forward layer.\n    dropout: Dropout rate.\n    max_history: Most recent items the encoder reads.\n    steps: Most training steps.\n    batch_size: Sequences per training step.\n    lr: Learning rate for the first `warmup_steps`, then inverse\n        square-root decay.\n    warmup_steps: Steps at the constant learning rate.\n    beam_size: Beams kept while writing an ID.\n    eval_every: Training steps between two validation scores.\n    patience: Validation checks without improvement before stopping.",
       "attributes": [
         [
           "encoder_layers",
@@ -243,10 +257,6 @@
           "float"
         ],
         [
-          "user_tokens",
-          "int"
-        ],
-        [
           "max_history",
           "int"
         ],
@@ -264,6 +274,18 @@
         ],
         [
           "warmup_steps",
+          "int"
+        ],
+        [
+          "beam_size",
+          "int"
+        ],
+        [
+          "eval_every",
+          "int"
+        ],
+        [
+          "patience",
           "int"
         ]
       ],
@@ -517,6 +539,16 @@
       "kind": "function",
       "lang": "python",
       "doc": "Encode each text with a pretrained sentence encoder.\n\nThe encoder is only used, never trained. It runs on the GPU when there is\none (MPS or CUDA), which can change the last digits of the result; the\ncache stores whichever came first.\n\nArgs:\n    texts: One sentence per item (`recsys.items.load_item_texts`).\n    model_name: A Sentence-Transformers model on the Hugging Face Hub.\n    revision: Commit of the model repository; `None` takes the latest.\n\nReturns:\n    A float32 CPU tensor of shape `(len(texts), dimension)`; 768 for\n    Sentence-T5.",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/embed.py#item_vectors",
+      "name": "item_vectors",
+      "module": "recsys/embed.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Sentence-T5 vector of every item of `split`, row `j` for item `j`.\n\nBoth steps are disk-cached, so after `scripts/embed_items.py` this needs\nneither the download nor sentence-transformers. Reads `DATA_DIR`.",
       "attributes": [],
       "methods": []
     },
@@ -798,12 +830,96 @@
       "methods": []
     },
     {
+      "key": "recsys/models/tiger.py#Attention",
+      "name": "Attention",
+      "module": "recsys/models/tiger.py",
+      "kind": "class",
+      "lang": "python",
+      "doc": "Multi-head attention whose heads together may be wider than the tokens (T5).\n\n`nn.MultiheadAttention` makes the heads exactly as wide as the tokens;\nthe paper's 6 heads of 64 on 128-wide tokens need their own projections.",
+      "attributes": [
+        [
+          "q",
+          ""
+        ],
+        [
+          "kv",
+          ""
+        ],
+        [
+          "out",
+          ""
+        ]
+      ],
+      "methods": [
+        {
+          "name": "__init__",
+          "doc": "",
+          "source": "def __init__(self, d_model: int, heads: int, head_dim: int, dropout: float) -> None:\n    super().__init__()\n    self.heads, self.head_dim, self.dropout = heads, head_dim, dropout\n    self.q = nn.Linear(d_model, heads * head_dim, bias=False)\n    self.kv = nn.Linear(d_model, 2 * heads * head_dim, bias=False)\n    self.out = nn.Linear(heads * head_dim, d_model, bias=False)"
+        },
+        {
+          "name": "forward",
+          "doc": "Attend from `x` (batch, n, d) to `memory` (batch, m, d).\n\nArgs:\n    x: The queries.\n    memory: The keys and values.\n    mask: Boolean, broadcastable to (batch, 1, n, m); True may be seen.",
+          "source": "def forward(\n    self, x: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor\n) -> torch.Tensor:\n    \"\"\"Attend from `x` (batch, n, d) to `memory` (batch, m, d).\n\n    Args:\n        x: The queries.\n        memory: The keys and values.\n        mask: Boolean, broadcastable to (batch, 1, n, m); True may be seen.\n    \"\"\"\n    batch, n, _ = x.shape\n    q = self.q(x).view(batch, n, self.heads, self.head_dim).transpose(1, 2)\n    k, v = (\n        self.kv(memory)\n        .view(batch, -1, 2, self.heads, self.head_dim)\n        .permute(2, 0, 3, 1, 4)\n    )\n    out = nn.functional.scaled_dot_product_attention(\n        q, k, v, attn_mask=mask, dropout_p=self.dropout if self.training else 0.0\n    )\n    result: torch.Tensor = self.out(out.transpose(1, 2).reshape(batch, n, -1))\n    return result"
+        }
+      ]
+    },
+    {
+      "key": "recsys/models/tiger.py#Block",
+      "name": "Block",
+      "module": "recsys/models/tiger.py",
+      "kind": "class",
+      "lang": "python",
+      "doc": "A pre-norm transformer layer: self-attention, cross-attention (decoder), MLP.",
+      "attributes": [
+        [
+          "self_norm",
+          ""
+        ],
+        [
+          "self_attn",
+          ""
+        ],
+        [
+          "cross_norm",
+          ""
+        ],
+        [
+          "cross_attn",
+          ""
+        ],
+        [
+          "ff_norm",
+          ""
+        ],
+        [
+          "ff",
+          ""
+        ],
+        [
+          "drop",
+          ""
+        ]
+      ],
+      "methods": [
+        {
+          "name": "__init__",
+          "doc": "",
+          "source": "def __init__(self, config: TIGERConfig, *, cross: bool) -> None:\n    super().__init__()\n    d, c = config.d_model, config\n    self.self_norm = nn.RMSNorm(d)\n    self.self_attn = Attention(d, c.heads, c.head_dim, c.dropout)\n    self.cross_norm = nn.RMSNorm(d) if cross else None\n    self.cross_attn = (\n        Attention(d, c.heads, c.head_dim, c.dropout) if cross else None\n    )\n    self.ff_norm = nn.RMSNorm(d)\n    self.ff = nn.Sequential(\n        nn.Linear(d, c.d_ff, bias=False),\n        nn.ReLU(),\n        nn.Dropout(c.dropout),\n        nn.Linear(c.d_ff, d, bias=False),\n    )\n    self.drop = nn.Dropout(c.dropout)"
+        },
+        {
+          "name": "forward",
+          "doc": "One layer; `memory` and its mask are used only by a decoder layer.",
+          "source": "def forward(\n    self,\n    x: torch.Tensor,\n    self_mask: torch.Tensor,\n    memory: torch.Tensor | None = None,\n    memory_mask: torch.Tensor | None = None,\n) -> torch.Tensor:\n    \"\"\"One layer; `memory` and its mask are used only by a decoder layer.\"\"\"\n    h = self.self_norm(x)\n    x = x + self.drop(self.self_attn(h, h, self_mask))\n    if self.cross_attn is not None and self.cross_norm is not None:\n        if memory is None or memory_mask is None:\n            raise ValueError(\"a decoder layer needs the encoder's memory\")\n        h = self.cross_norm(x)\n        x = x + self.drop(self.cross_attn(h, memory, memory_mask))\n    out: torch.Tensor = x + self.drop(self.ff(self.ff_norm(x)))\n    return out"
+        }
+      ]
+    },
+    {
       "key": "recsys/models/tiger.py#TIGER",
       "name": "TIGER",
       "module": "recsys/models/tiger.py",
       "kind": "class",
       "lang": "python",
-      "doc": "TIGER: reads the history as Semantic IDs and writes the next item's ID.\n\nStill abstract: `fit`, `generate` and `recommend` come in step 11.\n\nAttributes:\n    tokenizer: Turns items into Semantic IDs and back.\n    net: The encoder-decoder.",
+      "doc": "TIGER: reads the history as Semantic IDs and writes the next item's ID.\n\n`fit` gives every item its Semantic ID (fitting the tokenizer unless it\nalready is), then trains the network with cross-entropy on every next\nitem of the training sequences. Training stops early when validation\nNDCG@10 has not improved for `patience` checks; the best weights are kept.\n\nWith a `checkpoint` path, `fit` saves everything it needs to go on after\neach validation check: the Semantic IDs, the network, the optimizer and\nschedule, the step, the best weights so far and the random number state.\nA later `fit` with the same configuration resumes from that file, so an\ninterrupted run loses at most `eval_every` steps; once training has\nfinished, `fit` only loads the best weights.\n\nAttributes:\n    tokenizer: Turns items into Semantic IDs and back.\n    net: The encoder-decoder, built by `fit`.\n    history: One entry per validation check: step, mean loss, NDCG@10.\n    checkpoint: Where training is saved and resumed from; `None` saves nothing.",
       "attributes": [
         [
           "name",
@@ -822,15 +938,93 @@
           ""
         ],
         [
-          "net",
+          "vectors",
           ""
+        ],
+        [
+          "device",
+          ""
+        ],
+        [
+          "checkpoint",
+          ""
+        ],
+        [
+          "net",
+          "TIGERNet | None"
+        ],
+        [
+          "history",
+          "list[dict[str, float]]"
+        ],
+        [
+          "_item_tokens",
+          ""
+        ],
+        [
+          "_tree",
+          "list[torch.Tensor]"
+        ],
+        [
+          "_offsets",
+          "list[int]"
         ]
       ],
       "methods": [
         {
           "name": "__init__",
+          "doc": "Build an untrained model.\n\nArgs:\n    config: Network and training settings.\n    tokenizer: Turns items into Semantic IDs; the RQ-VAE by default.\n    vectors: Gives the item vectors the tokenizer is fitted on.\n    device: Where the network runs; MPS when available, else CPU.\n    checkpoint: File to save training to and resume it from.",
+          "source": "def __init__(\n    self,\n    config: TIGERConfig | None = None,\n    tokenizer: SemanticIdTokenizer | None = None,\n    *,\n    vectors: Callable[[Split], torch.Tensor] = item_vectors,\n    device: str | None = None,\n    checkpoint: Path | None = None,\n) -> None:\n    \"\"\"Build an untrained model.\n\n    Args:\n        config: Network and training settings.\n        tokenizer: Turns items into Semantic IDs; the RQ-VAE by default.\n        vectors: Gives the item vectors the tokenizer is fitted on.\n        device: Where the network runs; MPS when available, else CPU.\n        checkpoint: File to save training to and resume it from.\n    \"\"\"\n    self.config = config or TIGERConfig()\n    self.tokenizer = tokenizer or RQVAETokenizer()\n    self.vectors = vectors\n    self.device = torch.device(\n        device or (\"mps\" if torch.backends.mps.is_available() else \"cpu\")\n    )\n    self.checkpoint = checkpoint\n    self.net: TIGERNet | None = None\n    self.history: list[dict[str, float]] = []\n    self._item_tokens = torch.empty(0, dtype=torch.long)\n    self._tree: list[torch.Tensor] = []\n    self._offsets: list[int] = []"
+        },
+        {
+          "name": "fit",
+          "doc": "Give items their Semantic IDs, then train; keep the best validation step.\n\nRaises:\n    ValueError: If the checkpoint was written with another\n        configuration or other Semantic IDs.",
+          "source": "@timed\ndef fit(self, split: Split) -> None:\n    \"\"\"Give items their Semantic IDs, then train; keep the best validation step.\n\n    Raises:\n        ValueError: If the checkpoint was written with another\n            configuration or other Semantic IDs.\n    \"\"\"\n    saved = self._load_checkpoint()\n    if saved is not None:\n        codes = saved[\"codes\"]\n        if self.tokenizer.codes is not None and not torch.equal(\n            self.tokenizer.codes[:, :-1], codes\n        ):\n            raise ValueError(f\"{self.checkpoint} holds other Semantic IDs\")\n        self.tokenizer.set_codes(codes)\n    elif not self.tokenizer.fitted:\n        self.tokenizer.fit(self.vectors(split))\n    with seeded(self.config.seed):\n        self._train(split, saved)"
+        },
+        {
+          "name": "_load_checkpoint",
+          "doc": "The saved training state, or `None` when there is nothing to resume.",
+          "source": "def _load_checkpoint(self) -> dict[str, Any] | None:\n    \"\"\"The saved training state, or `None` when there is nothing to resume.\"\"\"\n    if self.checkpoint is None or not self.checkpoint.exists():\n        return None\n    saved: dict[str, Any] = torch.load(\n        self.checkpoint, map_location=self.device, weights_only=True\n    )\n    if saved[\"config\"] != asdict(self.config):\n        raise ValueError(\n            f\"{self.checkpoint} was written with another configuration; \"\n            \"delete it to start over\"\n        )\n    logger.info(\"resuming from %s at step %d\", self.checkpoint, saved[\"step\"])\n    return saved"
+        },
+        {
+          "name": "_save_checkpoint",
+          "doc": "Write `state` to a temporary file, then rename it over the checkpoint.\n\nA run killed while writing leaves the previous checkpoint intact.",
+          "source": "def _save_checkpoint(self, state: dict[str, Any]) -> None:\n    \"\"\"Write `state` to a temporary file, then rename it over the checkpoint.\n\n    A run killed while writing leaves the previous checkpoint intact.\n    \"\"\"\n    if self.checkpoint is None:\n        return\n    if self.tokenizer.codes is None:\n        raise RuntimeError(\"the tokenizer is not fitted\")\n    state = {\n        **state,\n        \"config\": asdict(self.config),\n        \"codes\": self.tokenizer.codes[:, :-1],\n        \"history\": self.history,\n        \"rng_cpu\": torch.get_rng_state(),\n    }\n    if self.device.type == \"mps\":\n        state[\"rng_mps\"] = torch.mps.get_rng_state()\n    self.checkpoint.parent.mkdir(parents=True, exist_ok=True)\n    part = self.checkpoint.with_name(self.checkpoint.name + \".part\")\n    torch.save(state, part)\n    os.replace(part, self.checkpoint)"
+        },
+        {
+          "name": "_prepare",
+          "doc": "Token tables from the fitted tokenizer, on the model's device.",
+          "source": "def _prepare(self) -> None:\n    \"\"\"Token tables from the fitted tokenizer, on the model's device.\"\"\"\n    if self.tokenizer.codes is None:\n        raise RuntimeError(\"the tokenizer is not fitted\")\n    sizes = self.tokenizer.sizes\n    self._offsets = [1 + sum(sizes[:i]) for i in range(len(sizes))]\n    tokens = self.tokenizer.codes + torch.tensor(self._offsets)\n    # One extra all-padding row: item id `n_items` stands for \"no item\".\n    padding = torch.full((1, len(sizes)), PAD, dtype=torch.long)\n    self._item_tokens = torch.cat([tokens, padding]).to(self.device)\n    self._tree = [t.to(self.device) for t in self.tokenizer.children]"
+        },
+        {
+          "name": "_train",
           "doc": "",
-          "source": "def __init__(\n    self,\n    config: TIGERConfig | None = None,\n    tokenizer: SemanticIdTokenizer | None = None,\n) -> None:\n    self.config = config or TIGERConfig()\n    # The default tokenizer is still abstract; step 9 writes it and removes\n    # this ignore. TIGER itself is abstract, so this line never runs yet.\n    self.tokenizer = tokenizer or ResidualKMeansTokenizer()  # type: ignore[abstract]\n    self.net = TIGERNet(self.config)"
+          "source": "def _train(self, split: Split, saved: dict[str, Any] | None) -> None:\n    cfg = self.config\n    self._prepare()\n    sizes = self.tokenizer.sizes\n    self.net = net = TIGERNet(cfg, 1 + sum(sizes), len(sizes)).to(self.device)\n    optimizer = torch.optim.Adafactor(net.parameters(), lr=cfg.lr)\n    # Constant during the warm-up, then inverse square root (the paper's).\n    warmup = cfg.warmup_steps\n    schedule = torch.optim.lr_scheduler.LambdaLR(\n        optimizer, lambda step: math.sqrt(warmup / max(step, warmup))\n    )\n    best, best_state, waited, step = -1.0, copy.deepcopy(net.state_dict()), 0, 0\n    if saved is not None:\n        best_state, best = saved[\"best_net\"], saved[\"best\"]\n        waited, step = saved[\"waited\"], saved[\"step\"]\n        self.history = list(saved[\"history\"])\n        if saved[\"done\"]:\n            net.load_state_dict(best_state)\n            return\n        net.load_state_dict(saved[\"net\"])\n        optimizer.load_state_dict(saved[\"optimizer\"])\n        schedule.load_state_dict(saved[\"schedule\"])\n        torch.set_rng_state(saved[\"rng_cpu\"].cpu())\n        if \"rng_mps\" in saved and self.device.type == \"mps\":\n            torch.mps.set_rng_state(saved[\"rng_mps\"].cpu())\n    histories, targets = self._training_pairs(split)\n    per_epoch = math.ceil(len(targets) / cfg.batch_size)\n    losses: list[torch.Tensor] = []\n    done = False\n    while not done:\n        # The order of each epoch depends only on the seed and the epoch,\n        # so a resumed run reads the same batches as an uninterrupted one.\n        epoch, offset = divmod(step, per_epoch)\n        order = torch.randperm(\n            len(targets), generator=torch.Generator().manual_seed(cfg.seed + epoch)\n        )\n        for rows in order.split(cfg.batch_size)[offset:]:\n            net.train()\n            history = self._tokens(histories[rows].to(self.device))\n            target = self._item_tokens[targets[rows].to(self.device)]\n            start = torch.full_like(target[:, :1], PAD)\n            logits = net(history, torch.cat([start, target[:, :-1]], dim=1))\n            loss = nn.functional.cross_entropy(\n                logits.flatten(0, 1), target.flatten()\n            )\n            optimizer.zero_grad()\n            loss.backward()\n            optimizer.step()\n            schedule.step()\n            losses.append(loss.detach())\n            step += 1\n            if step % cfg.eval_every and step < cfg.steps:\n                continue\n            ndcg = evaluate(self, split, part=\"valid\", ks=(10,))[\"ndcg@10\"]\n            mean_loss = float(torch.stack(losses).mean())\n            losses = []\n            self.history.append({\"step\": step, \"loss\": mean_loss, \"ndcg@10\": ndcg})\n            logger.info(\n                \"step %d loss %.4f valid ndcg@10 %.4f\", step, mean_loss, ndcg\n            )\n            if ndcg > best:\n                best, best_state, waited = ndcg, copy.deepcopy(net.state_dict()), 0\n            else:\n                waited += 1\n            done = step >= cfg.steps or waited >= cfg.patience\n            self._save_checkpoint(\n                {\n                    \"step\": step,\n                    \"best\": best,\n                    \"waited\": waited,\n                    \"done\": done,\n                    \"net\": net.state_dict(),\n                    \"best_net\": best_state,\n                    \"optimizer\": optimizer.state_dict(),\n                    \"schedule\": schedule.state_dict(),\n                }\n            )\n            if done:\n                break\n    net.load_state_dict(best_state)"
+        },
+        {
+          "name": "_training_pairs",
+          "doc": "Each next item of the training sequences, after up to `max_history` items.\n\nReturns:\n    Histories as item ids, left-padded with `n_items`:\n    (pairs, max_history); and the next item of each: (pairs,).",
+          "source": "def _training_pairs(self, split: Split) -> tuple[torch.Tensor, torch.Tensor]:\n    \"\"\"Each next item of the training sequences, after up to `max_history` items.\n\n    Returns:\n        Histories as item ids, left-padded with `n_items`:\n        (pairs, max_history); and the next item of each: (pairs,).\n    \"\"\"\n    length, pad = self.config.max_history, split.n_items\n    rows, targets = [], []\n    for seq in split.train():\n        for i in range(1, len(seq)):\n            before = list(seq[max(0, i - length) : i])\n            rows.append([pad] * (length - len(before)) + before)\n            targets.append(seq[i])\n    return torch.tensor(rows), torch.tensor(targets)"
+        },
+        {
+          "name": "_tokens",
+          "doc": "(batch, max_history) item ids -> (batch, max_history * id_length) tokens.",
+          "source": "def _tokens(self, items: torch.Tensor) -> torch.Tensor:\n    \"\"\"(batch, max_history) item ids -> (batch, max_history * id_length) tokens.\"\"\"\n    return self._item_tokens[items].flatten(1)"
+        },
+        {
+          "name": "_history_items",
+          "doc": "The last `max_history` items of each history, left-padded, on the device.",
+          "source": "def _history_items(self, histories: Sequence[History]) -> torch.Tensor:\n    \"\"\"The last `max_history` items of each history, left-padded, on the device.\"\"\"\n    length, pad = self.config.max_history, len(self._item_tokens) - 1\n    rows = []\n    for history in histories:\n        last = list(history)[-length:]\n        rows.append([pad] * (length - len(last)) + last)\n    return torch.tensor(rows, dtype=torch.long, device=self.device)"
+        },
+        {
+          "name": "generate",
+          "doc": "Beam search inside the prefix tree for the `k` most likely unseen items.\n\nAt the last code, items already in the history are removed, so all\n`k` results are new items. A history whose beams end in fewer than\n`k` new items is searched again with twice as many beams.\n\nArgs:\n    histories: One item-id sequence per user, oldest first.\n    k: IDs to return per history.\n    chunk: Histories searched at once (bounds memory).\n\nRaises:\n    RuntimeError: If `fit` has not been called.",
+          "source": "def generate(\n    self, histories: Sequence[History], k: int, *, chunk: int = 128\n) -> list[list[tuple[int, ...]]]:\n    \"\"\"Beam search inside the prefix tree for the `k` most likely unseen items.\n\n    At the last code, items already in the history are removed, so all\n    `k` results are new items. A history whose beams end in fewer than\n    `k` new items is searched again with twice as many beams.\n\n    Args:\n        histories: One item-id sequence per user, oldest first.\n        k: IDs to return per history.\n        chunk: Histories searched at once (bounds memory).\n\n    Raises:\n        RuntimeError: If `fit` has not been called.\n    \"\"\"\n    if self.net is None:\n        raise RuntimeError(\"call fit() before generate()\")\n    out: list[list[tuple[int, ...]]] = []\n    was_training = self.net.training\n    self.net.eval()\n    with torch.no_grad():\n        for start in range(0, len(histories), chunk):\n            part = histories[start : start + chunk]\n            found = self._beam_search(part, k, max(self.config.beam_size, k))\n            out.extend(self.tokenizer.encode(items) for items in found)\n    self.net.train(was_training)\n    return out"
+        },
+        {
+          "name": "_beam_search",
+          "doc": "Top `k` unseen items per history, retrying short ones with more beams.",
+          "source": "def _beam_search(\n    self, histories: Sequence[History], k: int, beams: int\n) -> list[list[int]]:\n    \"\"\"Top `k` unseen items per history, retrying short ones with more beams.\"\"\"\n    if self.net is None:\n        raise RuntimeError(\"call fit() before generate()\")\n    n_items = len(self._item_tokens) - 1\n    if k > n_items:\n        raise ValueError(f\"k={k} is more than the {n_items} items\")\n    batch = len(histories)\n    memory, mask = self.net.encode(self._tokens(self._history_items(histories)))\n    seen = torch.zeros(batch, n_items, dtype=torch.bool, device=self.device)\n    for row, history in enumerate(histories):\n        seen[row, list(history)] = True\n    # Beam state: decoder input, row in the current tree table, log-probability.\n    codes = torch.full((batch, 1, 1), PAD, dtype=torch.long, device=self.device)\n    prefix = torch.zeros(batch, 1, dtype=torch.long, device=self.device)\n    score = torch.zeros(batch, 1, device=self.device)\n    last = len(self._tree) - 1\n    for level, table in enumerate(self._tree):\n        width, size, offset = codes.shape[1], table.shape[1], self._offsets[level]\n        logits = self.net.decode(\n            memory.repeat_interleave(width, 0),\n            mask.repeat_interleave(width, 0),\n            codes.flatten(0, 1),\n        )[:, -1]\n        logp = logits.log_softmax(-1)[:, offset : offset + size]\n        child = table[prefix]  # (batch, width, size); -1 where no item has it\n        valid = (child >= 0) & torch.isfinite(score)[..., None]\n        if level == last:\n            is_seen = seen.gather(1, child.clamp(min=0).flatten(1))\n            valid &= ~is_seen.view_as(child)\n        total = score[..., None] + logp.view(batch, width, size)\n        cand = torch.where(valid, total, float(\"-inf\")).flatten(1)\n        score, index = cand.topk(min(k if level == last else beams, cand.shape[1]))\n        beam = (index // size)[..., None].expand(-1, -1, codes.shape[2])\n        token = (index % size + offset)[..., None]\n        codes = torch.cat([codes.gather(1, beam), token], dim=2)\n        prefix = child.flatten(1).gather(1, index)\n    items: list[list[int]] = prefix.tolist()\n    short = (torch.isfinite(score).sum(dim=1) < k).nonzero().flatten().tolist()\n    if short:\n        if beams >= n_items:\n            raise ValueError(f\"a history leaves fewer than k={k} unseen items\")\n        again = self._beam_search([histories[r] for r in short], k, beams * 2)\n        for row, result in zip(short, again, strict=True):\n            items[row] = result\n    return items"
         }
       ]
     },
@@ -840,10 +1034,42 @@
       "module": "recsys/models/tiger.py",
       "kind": "class",
       "lang": "python",
-      "doc": "The encoder-decoder transformer (T5 style) of the paper.\n\nThe encoder reads a user token and the Semantic IDs of the history in\nboth directions; the decoder writes the next item's ID one code at a\ntime, looking only at the codes it already wrote and back at the encoder.\nWith 6 heads of 64 the attention is 384 wide while the tokens are 128\nwide, which `nn.Transformer` (attention as wide as the tokens) cannot\nexpress; step 11 decides how to build it.",
+      "doc": "The encoder-decoder transformer (T5 style) of the paper.\n\nThe encoder reads the Semantic IDs of the history in both directions; the\ndecoder writes the next item's ID one code at a time, looking only at the\ncodes it already wrote and back at the encoder. Positions are learned\nembeddings (T5's relative position buckets are left out); histories are\nleft-padded, so the newest item always sits at the same positions.",
       "attributes": [
         [
-          "config",
+          "embed",
+          ""
+        ],
+        [
+          "enc_pos",
+          ""
+        ],
+        [
+          "dec_pos",
+          ""
+        ],
+        [
+          "encoder",
+          ""
+        ],
+        [
+          "decoder",
+          ""
+        ],
+        [
+          "enc_norm",
+          ""
+        ],
+        [
+          "dec_norm",
+          ""
+        ],
+        [
+          "head",
+          ""
+        ],
+        [
+          "drop",
           ""
         ]
       ],
@@ -851,12 +1077,22 @@
         {
           "name": "__init__",
           "doc": "",
-          "source": "def __init__(self, config: TIGERConfig) -> None:\n    super().__init__()\n    self.config = config"
+          "source": "def __init__(self, config: TIGERConfig, n_tokens: int, id_length: int) -> None:\n    super().__init__()\n    d = config.d_model\n    # No padding_idx: token 0 is also the decoder's start token and must\n    # learn; padding in the history is hidden by the attention mask.\n    self.embed = nn.Embedding(n_tokens, d)\n    self.enc_pos = nn.Embedding(config.max_history * id_length, d)\n    self.dec_pos = nn.Embedding(id_length, d)\n    self.encoder = nn.ModuleList(\n        Block(config, cross=False) for _ in range(config.encoder_layers)\n    )\n    self.decoder = nn.ModuleList(\n        Block(config, cross=True) for _ in range(config.decoder_layers)\n    )\n    self.enc_norm = nn.RMSNorm(d)\n    self.dec_norm = nn.RMSNorm(d)\n    self.head = nn.Linear(d, n_tokens, bias=False)\n    self.drop = nn.Dropout(config.dropout)"
+        },
+        {
+          "name": "encode",
+          "doc": "Read the history tokens, left-padded with `PAD`: (batch, length).\n\nReturns:\n    The encoder states (batch, length, d) and the key mask\n    (batch, 1, 1, length), True for real tokens.",
+          "source": "def encode(self, history: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:\n    \"\"\"Read the history tokens, left-padded with `PAD`: (batch, length).\n\n    Returns:\n        The encoder states (batch, length, d) and the key mask\n        (batch, 1, 1, length), True for real tokens.\n    \"\"\"\n    positions = torch.arange(history.shape[1], device=history.device)\n    x = self.drop(self.embed(history) + self.enc_pos(positions))\n    mask = (history != PAD)[:, None, None, :]\n    for block in self.encoder:\n        x = block(x, mask)\n    memory: torch.Tensor = self.enc_norm(x)\n    return memory, mask"
+        },
+        {
+          "name": "decode",
+          "doc": "Scores of every token at each decoder position.\n\nArgs:\n    memory: Encoder states, (batch, length, d).\n    memory_mask: The mask `encode` returned.\n    codes: Decoder input (batch, n): the start token, then the code\n        tokens written so far.\n\nReturns:\n    (batch, n, n_tokens) logits; position `i` predicts code `i`.",
+          "source": "def decode(\n    self, memory: torch.Tensor, memory_mask: torch.Tensor, codes: torch.Tensor\n) -> torch.Tensor:\n    \"\"\"Scores of every token at each decoder position.\n\n    Args:\n        memory: Encoder states, (batch, length, d).\n        memory_mask: The mask `encode` returned.\n        codes: Decoder input (batch, n): the start token, then the code\n            tokens written so far.\n\n    Returns:\n        (batch, n, n_tokens) logits; position `i` predicts code `i`.\n    \"\"\"\n    n = codes.shape[1]\n    positions = torch.arange(n, device=codes.device)\n    x = self.drop(self.embed(codes) + self.dec_pos(positions))\n    causal = torch.ones(n, n, dtype=torch.bool, device=codes.device).tril()\n    for block in self.decoder:\n        x = block(x, causal, memory, memory_mask)\n    logits: torch.Tensor = self.head(self.dec_norm(x))\n    return logits"
         },
         {
           "name": "forward",
-          "doc": "Scores of the next code at each decoder position.\n\nRaises:\n    NotImplementedError: Always, until step 11.",
-          "source": "def forward(self, history: torch.Tensor, codes: torch.Tensor) -> torch.Tensor:\n    \"\"\"Scores of the next code at each decoder position.\n\n    Raises:\n        NotImplementedError: Always, until step 11.\n    \"\"\"\n    raise NotImplementedError(\"TIGERNet is written in step 11\")"
+          "doc": "Logits of the next code at each decoder position (teacher forcing).",
+          "source": "def forward(self, history: torch.Tensor, codes: torch.Tensor) -> torch.Tensor:\n    \"\"\"Logits of the next code at each decoder position (teacher forcing).\"\"\"\n    memory, mask = self.encode(history)\n    return self.decode(memory, mask, codes)"
         }
       ]
     },
@@ -988,23 +1224,88 @@
       "methods": []
     },
     {
-      "key": "recsys/semantic_ids.py#RQVAETokenizer",
-      "name": "RQVAETokenizer",
+      "key": "recsys/semantic_ids.py#RQVAE",
+      "name": "RQVAE",
       "module": "recsys/semantic_ids.py",
       "kind": "class",
       "lang": "python",
-      "doc": "The paper's RQ-VAE: residual quantization inside a trained autoencoder.\n\nThe encoder shrinks each 768-wide vector to 32 numbers, residual\nquantization picks one code per level, and a decoder must rebuild the\nvector from the codes (Section 3.1). Planned after step 11.\n\nAttributes:\n    config: The layer widths and training settings of the paper.",
+      "doc": "The paper's RQ-VAE network: MLP encoder, residual quantizer, MLP decoder.\n\nThe encoder shrinks each vector to `latent` numbers through the `hidden`\nwidths with ReLU between layers; each level picks the codebook vector\nnearest to what is left of the latent and subtracts it; the decoder, the\nencoder's mirror image, rebuilds the input from the sum of the picks.",
       "attributes": [
         [
-          "config",
-          "RQVAEConfig"
+          "encoder",
+          ""
+        ],
+        [
+          "decoder",
+          ""
+        ],
+        [
+          "codebooks",
+          ""
+        ],
+        [
+          "beta",
+          ""
         ]
       ],
       "methods": [
         {
           "name": "__init__",
           "doc": "",
-          "source": "def __init__(self, config: RQVAEConfig | None = None) -> None:\n    super().__init__(config or RQVAEConfig())"
+          "source": "def __init__(self, dim: int, config: RQVAEConfig) -> None:\n    super().__init__()\n    widths = (dim, *config.hidden, config.latent)\n    self.encoder = _mlp(widths)\n    self.decoder = _mlp(widths[::-1])\n    self.codebooks = nn.ParameterList(\n        nn.Parameter(torch.randn(config.codebook_size, config.latent) * 0.02)\n        for _ in range(config.levels)\n    )\n    self.beta = config.beta"
+        },
+        {
+          "name": "init_codebooks",
+          "doc": "Start each codebook at the k-means centres of its level's residuals.\n\nThe paper runs k-means on the first batch to keep codes from going\nunused (Section 3.1); this uses all of `x`.",
+          "source": "@torch.no_grad()\ndef init_codebooks(self, x: torch.Tensor) -> None:\n    \"\"\"Start each codebook at the k-means centres of its level's residuals.\n\n    The paper runs k-means on the first batch to keep codes from going\n    unused (Section 3.1); this uses all of `x`.\n    \"\"\"\n    residual = self.encoder(x)\n    for codebook in self.codebooks:\n        centres, assign = kmeans(residual, len(codebook))\n        codebook.copy_(centres)\n        residual = residual - centres[assign]"
+        },
+        {
+          "name": "quantize",
+          "doc": "Residual quantization of the latents `z`.\n\nReturns:\n    The `(n, levels)` codes, the quantized latents (sum of the picked\n    vectors), the codebook plus commitment loss of every level, and\n    the residual each level quantized (detached).",
+          "source": "def quantize(\n    self, z: torch.Tensor\n) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]:\n    \"\"\"Residual quantization of the latents `z`.\n\n    Returns:\n        The `(n, levels)` codes, the quantized latents (sum of the picked\n        vectors), the codebook plus commitment loss of every level, and\n        the residual each level quantized (detached).\n    \"\"\"\n    residual, quantized = z, torch.zeros_like(z)\n    codes, residuals, loss = [], [], z.new_zeros(())\n    for codebook in self.codebooks:\n        code = torch.cdist(residual, codebook).argmin(dim=1)\n        picked = codebook[code]\n        # The codebook loss moves codes towards residuals; the commitment\n        # loss (weight beta) keeps the encoder close to its codes.\n        loss = loss + _squared(picked, residual.detach())\n        loss = loss + self.beta * _squared(residual, picked.detach())\n        residuals.append(residual.detach())\n        quantized = quantized + picked\n        residual = residual - picked\n        codes.append(code)\n    return torch.stack(codes, dim=1), quantized, loss, residuals"
+        },
+        {
+          "name": "forward",
+          "doc": "Losses of a batch: reconstruction, quantization; codes and residuals.",
+          "source": "def forward(\n    self, x: torch.Tensor\n) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[torch.Tensor]]:\n    \"\"\"Losses of a batch: reconstruction, quantization; codes and residuals.\"\"\"\n    z = self.encoder(x)\n    codes, quantized, rq_loss, residuals = self.quantize(z)\n    # Straight-through: the decoder reads the codes, the gradient reaches z.\n    rebuilt = self.decoder(z + (quantized - z).detach())\n    return _squared(rebuilt, x), rq_loss, codes, residuals"
+        }
+      ]
+    },
+    {
+      "key": "recsys/semantic_ids.py#RQVAETokenizer",
+      "name": "RQVAETokenizer",
+      "module": "recsys/semantic_ids.py",
+      "kind": "class",
+      "lang": "python",
+      "doc": "The paper's RQ-VAE: residual quantization inside a trained autoencoder.\n\nThe encoder shrinks each 768-wide vector to 32 numbers, residual\nquantization picks one code per level, and a decoder must rebuild the\nvector from the codes (Section 3.1). The codebooks start from k-means,\nas in the paper.\n\nTrained as the paper describes, the network puts all 12,101 items on one\ncode: Sentence-T5 vectors have length 1 and vary little (their summed\nvariance is 0.16), so rebuilding every item as the average vector is\nalmost as good as rebuilding it from its codes. Three changes keep the\ncodes apart; `RQVAEConfig` lists them.\n\nAttributes:\n    config: The layer widths and training settings.\n    net: The `RQVAE` network, built by `fit`.\n    losses: Mean losses at 20 evenly spaced epochs.\n    device: Where the network trains.",
+      "attributes": [
+        [
+          "config",
+          "RQVAEConfig"
+        ],
+        [
+          "device",
+          ""
+        ],
+        [
+          "net",
+          "RQVAE | None"
+        ],
+        [
+          "losses",
+          "list[dict[str, float]]"
+        ]
+      ],
+      "methods": [
+        {
+          "name": "__init__",
+          "doc": "",
+          "source": "def __init__(\n    self, config: RQVAEConfig | None = None, device: str | None = None\n) -> None:\n    super().__init__(config or RQVAEConfig())\n    # The network is small; on Apple silicon the CPU trains it faster than MPS.\n    self.device = torch.device(device or \"cpu\")\n    self.net: RQVAE | None = None\n    self.losses: list[dict[str, float]] = []"
+        },
+        {
+          "name": "quantize",
+          "doc": "Train the RQ-VAE on the standardized item vectors and return their codes.",
+          "source": "def quantize(self, embeddings: torch.Tensor) -> torch.Tensor:\n    \"\"\"Train the RQ-VAE on the standardized item vectors and return their codes.\"\"\"\n    cfg = self.config\n    x = embeddings.to(self.device)\n    x = (x - x.mean(dim=0)) / x.std(dim=0).clamp(min=1e-8)\n    self.net = net = RQVAE(x.shape[1], cfg).to(self.device)\n    net.init_codebooks(x)\n    optimizer = torch.optim.AdamW(net.parameters(), lr=cfg.lr)\n    log_every = max(1, cfg.epochs // 20)\n    for epoch in range(1, cfg.epochs + 1):\n        sums = torch.zeros(2, device=self.device)\n        used = torch.zeros(cfg.levels, cfg.codebook_size, dtype=torch.bool)\n        batches = torch.randperm(len(x)).split(cfg.batch_size)\n        for rows in batches:\n            rebuilt, rq, codes, residuals = net(x[rows.to(self.device)])\n            optimizer.zero_grad()\n            (rebuilt + rq).backward()\n            optimizer.step()\n            sums += torch.stack([rebuilt.detach(), rq.detach()])\n            for level in range(cfg.levels):\n                used[level, codes[:, level].cpu()] = True\n        if epoch <= cfg.restart_epochs:\n            _restart_unused(net, used, residuals)\n        if epoch % log_every == 0:\n            rebuilt_mean, rq_mean = (sums / len(batches)).tolist()\n            self.losses.append(\n                {\n                    \"epoch\": epoch,\n                    \"reconstruction\": rebuilt_mean,\n                    \"quantization\": rq_mean,\n                }\n            )\n            logger.info(\n                \"rq-vae epoch %d reconstruction %.2f quantization %.2f\",\n                epoch,\n                rebuilt_mean,\n                rq_mean,\n            )\n    net.eval()\n    with torch.no_grad():\n        codes, *_ = net.quantize(net.encoder(x))\n    return codes"
         }
       ]
     },
@@ -1014,9 +1315,15 @@
       "module": "recsys/semantic_ids.py",
       "kind": "class",
       "lang": "python",
-      "doc": "Residual k-means: cluster the vectors, then cluster what each cluster missed.\n\nLevel 1 runs k-means on the item vectors; level 2 runs it on each vector\nminus its level-1 centre, and so on. Cheaper than the paper's RQ-VAE,\nwhich trains a network around the same idea; step 9 writes this one first.",
+      "doc": "Residual k-means: cluster the vectors, then cluster what each cluster missed.\n\nLevel 1 runs k-means on the item vectors; level 2 runs it on each vector\nminus its level-1 centre, and so on. Cheaper than the paper's RQ-VAE,\nwhich trains a network around the same idea.",
       "attributes": [],
-      "methods": []
+      "methods": [
+        {
+          "name": "quantize",
+          "doc": "Residual k-means with `codebook_size` clusters per level.",
+          "source": "def quantize(self, embeddings: torch.Tensor) -> torch.Tensor:\n    \"\"\"Residual k-means with `codebook_size` clusters per level.\"\"\"\n    residual = embeddings\n    codes = []\n    for _ in range(self.config.levels):\n        centres, assign = kmeans(residual, self.config.codebook_size)\n        codes.append(assign)\n        residual = residual - centres[assign]\n    return torch.stack(codes, dim=1)"
+        }
+      ]
     },
     {
       "key": "recsys/semantic_ids.py#SemanticIdTokenizer",
@@ -1024,35 +1331,130 @@
       "module": "recsys/semantic_ids.py",
       "kind": "abstract",
       "lang": "python",
-      "doc": "Gives every item a Semantic ID and finds the item behind an ID.\n\nAttributes:\n    config: Number of levels and codes per level.",
+      "doc": "Gives every item a Semantic ID and finds the item behind an ID.\n\nAn ID has `levels + 1` codes: `levels` from `quantize`, then a collision\ncode that numbers the items sharing those codes 0, 1, 2, ... in item-id\norder (0 for an item whose codes are its own).\n\nAttributes:\n    config: Number of levels and codes per level.\n    codes: `(n_items, levels + 1)` long tensor, row `j` is item `j`'s ID;\n        `None` until `fit`.\n    sizes: How many values each code can take: `codebook_size` for the\n        first `levels` codes, then the most items that share one set of\n        codes.\n    children: The prefix tree as one table per code position (see\n        `prefix_tree`).\n    stats: Numbers about the last `fit`: items whose codes collide, the\n        largest group, and the codes used at each level.",
       "attributes": [
         [
           "config",
           ""
+        ],
+        [
+          "codes",
+          "torch.Tensor | None"
+        ],
+        [
+          "sizes",
+          "tuple[int, ...]"
+        ],
+        [
+          "children",
+          "list[torch.Tensor]"
+        ],
+        [
+          "stats",
+          "dict[str, int | list[int]]"
+        ],
+        [
+          "_items",
+          "dict[tuple[int, ...], int]"
         ]
       ],
       "methods": [
         {
           "name": "__init__",
           "doc": "",
-          "source": "def __init__(self, config: SemanticIdConfig | None = None) -> None:\n    self.config = config or SemanticIdConfig()"
+          "source": "def __init__(self, config: SemanticIdConfig | None = None) -> None:\n    self.config = config or SemanticIdConfig()\n    self.codes: torch.Tensor | None = None\n    self.sizes: tuple[int, ...] = ()\n    self.children: list[torch.Tensor] = []\n    self.stats: dict[str, int | list[int]] = {}\n    self._items: dict[tuple[int, ...], int] = {}"
+        },
+        {
+          "name": "fitted",
+          "doc": "Whether `fit` has run.",
+          "source": "@property\ndef fitted(self) -> bool:\n    \"\"\"Whether `fit` has run.\"\"\"\n    return self.codes is not None"
         },
         {
           "name": "fit",
-          "doc": "Learn the codebooks from the item vectors and give each item its ID.\n\nArgs:\n    embeddings: One row per item, `(n_items, 768)` from step 8.",
-          "source": "@abstractmethod\ndef fit(self, embeddings: torch.Tensor) -> None:\n    \"\"\"Learn the codebooks from the item vectors and give each item its ID.\n\n    Args:\n        embeddings: One row per item, `(n_items, 768)` from step 8.\n    \"\"\""
+          "doc": "Learn the codebooks from the item vectors and give each item its ID.\n\nArgs:\n    embeddings: One row per item, `(n_items, 768)` from step 8.\n\nRaises:\n    ValueError: If `quantize` returns the wrong shape or a code out of\n        range (see `set_codes`).",
+          "source": "@timed\ndef fit(self, embeddings: torch.Tensor) -> None:\n    \"\"\"Learn the codebooks from the item vectors and give each item its ID.\n\n    Args:\n        embeddings: One row per item, `(n_items, 768)` from step 8.\n\n    Raises:\n        ValueError: If `quantize` returns the wrong shape or a code out of\n            range (see `set_codes`).\n    \"\"\"\n    with seeded(self.config.seed):\n        codes = self.quantize(embeddings.float())\n    if len(codes) != len(embeddings):\n        raise ValueError(\n            f\"quantize returned {len(codes)} rows for {len(embeddings)} items\"\n        )\n    self.set_codes(codes)"
+        },
+        {
+          "name": "set_codes",
+          "doc": "Give each item these codes (as `quantize` returns them); build lookups.\n\n`fit` ends here; a saved run calls it directly to get the same IDs back\nwithout fitting again.\n\nArgs:\n    codes: `(n_items, levels)` integer tensor.\n\nRaises:\n    ValueError: If `codes` has the wrong width or a code out of range.",
+          "source": "def set_codes(self, codes: torch.Tensor) -> None:\n    \"\"\"Give each item these codes (as `quantize` returns them); build lookups.\n\n    `fit` ends here; a saved run calls it directly to get the same IDs back\n    without fitting again.\n\n    Args:\n        codes: `(n_items, levels)` integer tensor.\n\n    Raises:\n        ValueError: If `codes` has the wrong width or a code out of range.\n    \"\"\"\n    levels, size = self.config.levels, self.config.codebook_size\n    codes = codes.cpu().long()\n    if codes.dim() != 2 or codes.shape[1] != levels:\n        raise ValueError(\n            f\"codes have shape {tuple(codes.shape)}, expected (n_items, {levels})\"\n        )\n    if codes.numel() and not 0 <= int(codes.min()) <= int(codes.max()) < size:\n        raise ValueError(f\"codes outside [0, {size})\")\n    extra = collision_codes(codes)\n    self.codes = torch.cat([codes, extra.unsqueeze(1)], dim=1)\n    self.sizes = (size,) * levels + (int(extra.max()) + 1,)\n    self._items = {tuple(row): j for j, row in enumerate(self.codes.tolist())}\n    self.children = prefix_tree(self.codes, self.sizes)\n    groups = Counter(map(tuple, codes.tolist()))\n    self.stats = {\n        \"colliding_items\": sum(n for n in groups.values() if n > 1),\n        \"largest_group\": self.sizes[-1],\n        \"codes_used\": [len(set(codes[:, i].tolist())) for i in range(levels)],\n    }\n    logger.info(\"semantic ids: %s\", self.stats)"
+        },
+        {
+          "name": "quantize",
+          "doc": "Turn each item vector into `levels` codes, coarse to fine.\n\n`fit` calls it inside `seeded(config.seed)`.\n\nArgs:\n    embeddings: `(n_items, dim)` float tensor.\n\nReturns:\n    `(n_items, levels)` integer tensor with codes in\n    `[0, codebook_size)`.",
+          "source": "@abstractmethod\ndef quantize(self, embeddings: torch.Tensor) -> torch.Tensor:\n    \"\"\"Turn each item vector into `levels` codes, coarse to fine.\n\n    `fit` calls it inside `seeded(config.seed)`.\n\n    Args:\n        embeddings: `(n_items, dim)` float tensor.\n\n    Returns:\n        `(n_items, levels)` integer tensor with codes in\n        `[0, codebook_size)`.\n    \"\"\""
         },
         {
           "name": "encode",
-          "doc": "Return each item's Semantic ID: `levels` codes plus the collision code.",
-          "source": "@abstractmethod\ndef encode(self, items: Sequence[int]) -> list[tuple[int, ...]]:\n    \"\"\"Return each item's Semantic ID: `levels` codes plus the collision code.\"\"\""
+          "doc": "Return each item's Semantic ID: `levels` codes plus the collision code.\n\nRaises:\n    RuntimeError: If `fit` has not been called.",
+          "source": "def encode(self, items: Sequence[int]) -> list[tuple[int, ...]]:\n    \"\"\"Return each item's Semantic ID: `levels` codes plus the collision code.\n\n    Raises:\n        RuntimeError: If `fit` has not been called.\n    \"\"\"\n    if self.codes is None:\n        raise RuntimeError(\"call fit() before encode()\")\n    return [tuple(row) for row in self.codes[list(items)].tolist()]"
         },
         {
           "name": "decode",
-          "doc": "Return the item with this Semantic ID, or `None` if no item has it.\n\nTIGER can write IDs that belong to no item; the paper reports about\n0.1-1.6% of the top 10 across its datasets (Section 4.5).",
-          "source": "@abstractmethod\ndef decode(self, semantic_id: Sequence[int]) -> int | None:\n    \"\"\"Return the item with this Semantic ID, or `None` if no item has it.\n\n    TIGER can write IDs that belong to no item; the paper reports about\n    0.1-1.6% of the top 10 across its datasets (Section 4.5).\n    \"\"\""
+          "doc": "Return the item with this Semantic ID, or `None` if no item has it.\n\nTIGER can write IDs that belong to no item; the paper reports about\n0.1-1.6% of the top 10 across its datasets (Section 4.5). The beam\nsearch here walks the prefix tree, so it never writes one.",
+          "source": "def decode(self, semantic_id: Sequence[int]) -> int | None:\n    \"\"\"Return the item with this Semantic ID, or `None` if no item has it.\n\n    TIGER can write IDs that belong to no item; the paper reports about\n    0.1-1.6% of the top 10 across its datasets (Section 4.5). The beam\n    search here walks the prefix tree, so it never writes one.\n    \"\"\"\n    return self._items.get(tuple(semantic_id))"
         }
       ]
+    },
+    {
+      "key": "recsys/semantic_ids.py#_mlp",
+      "name": "_mlp",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Linear layers between consecutive widths, ReLU between them.",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/semantic_ids.py#_restart_unused",
+      "name": "_restart_unused",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Move each code no item picked this epoch onto a random residual of its level.\n\nArgs:\n    net: The network whose codebooks change.\n    used: `(levels, codebook_size)`, True for codes picked this epoch.\n    residuals: Per level, the residuals of the epoch's last batch.",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/semantic_ids.py#_squared",
+      "name": "_squared",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Squared distance of each row pair, averaged over rows (the paper's norms).",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/semantic_ids.py#collision_codes",
+      "name": "collision_codes",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Number the items that share the same codes 0, 1, 2, ... in item order.\n\nArgs:\n    codes: `(n_items, levels)` integer tensor.\n\nReturns:\n    `(n_items,)` long tensor; 0 for every item whose codes are its own.",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/semantic_ids.py#kmeans",
+      "name": "kmeans",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "Lloyd's k-means, started from `k` distinct random points.\n\nA cluster left without points restarts at the point furthest from its\ncentre, so all `k` codes stay in use.\n\nArgs:\n    points: `(n, dim)` float tensor with `n >= k`.\n    k: Number of clusters.\n    iterations: Rounds of assignment and update.\n\nReturns:\n    The `(k, dim)` centres and the `(n,)` cluster of each point.\n\nRaises:\n    ValueError: If there are fewer points than clusters.",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "recsys/semantic_ids.py#prefix_tree",
+      "name": "prefix_tree",
+      "module": "recsys/semantic_ids.py",
+      "kind": "function",
+      "lang": "python",
+      "doc": "The Semantic IDs as a tree of tables, for decoding inside the tree.\n\nTable `l` has one row per distinct prefix of length `l` (table 0 has one\nrow, the empty prefix) and one column per possible code at position `l`.\nAn entry is the row of the longer prefix in table `l + 1`, or, in the last\ntable, the item id; -1 where no item has that prefix.\n\nArgs:\n    codes: `(n_items, positions)` long tensor of distinct, complete IDs.\n    sizes: Number of possible values at each position.\n\nReturns:\n    One `(n_prefixes, sizes[l])` long tensor per position `l`.\n\nRaises:\n    ValueError: If a code is not below its position's size, or two items\n        have the same ID.",
+      "attributes": [],
+      "methods": []
     },
     {
       "key": "abc#ABCMeta",
@@ -1095,6 +1497,16 @@
       "methods": []
     },
     {
+      "key": "torch.nn#Linear",
+      "name": "Linear",
+      "module": "torch.nn",
+      "kind": "ml",
+      "lang": "python",
+      "doc": "",
+      "attributes": [],
+      "methods": []
+    },
+    {
       "key": "torch.nn#Module",
       "name": "Module",
       "module": "torch.nn",
@@ -1107,6 +1519,36 @@
     {
       "key": "torch.nn#ModuleList",
       "name": "ModuleList",
+      "module": "torch.nn",
+      "kind": "ml",
+      "lang": "python",
+      "doc": "",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "torch.nn#ParameterList",
+      "name": "ParameterList",
+      "module": "torch.nn",
+      "kind": "ml",
+      "lang": "python",
+      "doc": "",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "torch.nn#RMSNorm",
+      "name": "RMSNorm",
+      "module": "torch.nn",
+      "kind": "ml",
+      "lang": "python",
+      "doc": "",
+      "attributes": [],
+      "methods": []
+    },
+    {
+      "key": "torch.nn#Sequential",
+      "name": "Sequential",
       "module": "torch.nn",
       "kind": "ml",
       "lang": "python",
@@ -1130,6 +1572,12 @@
       "src": "recsys/base.py#GenerativeRecommender",
       "dst": "recsys/base.py#Recommender",
       "kind": "inherits",
+      "lazy": false
+    },
+    {
+      "src": "recsys/base.py#GenerativeRecommender",
+      "dst": "recsys/semantic_ids.py#SemanticIdTokenizer",
+      "kind": "association",
       "lazy": false
     },
     {
@@ -1237,6 +1685,18 @@
     {
       "src": "recsys/embed.py#embed_texts",
       "dst": "recsys/embed.py#_load_model",
+      "kind": "calls",
+      "lazy": false
+    },
+    {
+      "src": "recsys/embed.py#item_vectors",
+      "dst": "recsys/embed.py#embed_texts",
+      "kind": "calls",
+      "lazy": false
+    },
+    {
+      "src": "recsys/embed.py#item_vectors",
+      "dst": "recsys/items.py#load_item_texts",
       "kind": "calls",
       "lazy": false
     },
@@ -1355,6 +1815,48 @@
       "lazy": false
     },
     {
+      "src": "recsys/models/tiger.py#Attention",
+      "dst": "torch.nn#Linear",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Attention",
+      "dst": "torch.nn#Module",
+      "kind": "inherits",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Block",
+      "dst": "recsys/models/tiger.py#Attention",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Block",
+      "dst": "torch.nn#Dropout",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Block",
+      "dst": "torch.nn#Module",
+      "kind": "inherits",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Block",
+      "dst": "torch.nn#RMSNorm",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#Block",
+      "dst": "torch.nn#Sequential",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
       "src": "recsys/models/tiger.py#TIGER",
       "dst": "recsys/base.py#GenerativeRecommender",
       "kind": "inherits",
@@ -1374,7 +1876,31 @@
     },
     {
       "src": "recsys/models/tiger.py#TIGER",
-      "dst": "recsys/semantic_ids.py#ResidualKMeansTokenizer",
+      "dst": "recsys/semantic_ids.py#RQVAETokenizer",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "recsys/models/tiger.py#Block",
+      "kind": "dependency",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "torch.nn#Dropout",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "torch.nn#Embedding",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "torch.nn#Linear",
       "kind": "composition",
       "lazy": false
     },
@@ -1382,6 +1908,18 @@
       "src": "recsys/models/tiger.py#TIGERNet",
       "dst": "torch.nn#Module",
       "kind": "inherits",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "torch.nn#ModuleList",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/models/tiger.py#TIGERNet",
+      "dst": "torch.nn#RMSNorm",
+      "kind": "composition",
       "lazy": false
     },
     {
@@ -1397,8 +1935,26 @@
       "lazy": false
     },
     {
+      "src": "recsys/semantic_ids.py#RQVAE",
+      "dst": "torch.nn#Module",
+      "kind": "inherits",
+      "lazy": false
+    },
+    {
+      "src": "recsys/semantic_ids.py#RQVAE",
+      "dst": "torch.nn#ParameterList",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
       "src": "recsys/semantic_ids.py#RQVAETokenizer",
       "dst": "recsys/config.py#RQVAEConfig",
+      "kind": "composition",
+      "lazy": false
+    },
+    {
+      "src": "recsys/semantic_ids.py#RQVAETokenizer",
+      "dst": "recsys/semantic_ids.py#RQVAE",
       "kind": "composition",
       "lazy": false
     },

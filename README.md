@@ -7,7 +7,7 @@ pipeline, two sequential recommenders compared on the same data, and uses that p
 reason for every design choice: my own decorators, a metaclass, an inheritance hierarchy and a
 context manager, each written for a concrete need. The models themselves use PyTorch.
 
-> **Status:** work in progress. Steps 1–8 of the [roadmap](#roadmap) are done; every number
+> **Status:** work in progress. Steps 1–10 of the [roadmap](#roadmap) are done; every number
 > in this README is taken from a run.
 
 ## Python design
@@ -15,13 +15,14 @@ context manager, each written for a concrete need. The models themselves use PyT
 | Feature | Where | What it is for |
 |---|---|---|
 | Metaclass | [`recsys/registry.py`](recsys/registry.py): `RecommenderMeta(abc.ABCMeta)` | Registers each model by name (`scripts/run.py --model popularity`), checks `name` and `config_cls` when the class is defined, and checks each model after its whole `__init__` chain has run, which `__init_subclass__` cannot do |
-| Abstract base classes, template method | [`recsys/base.py`](recsys/base.py): `Recommender` → `ScoringRecommender` → [`PopularityRecommender`](recsys/models/popularity.py), [`SASRec`](recsys/models/sasrec.py) | A scoring model writes only `fit` and `score_all`; removing items the user already has and taking the top k are shared. A generative branch for TIGER joins later without changing evaluation |
+| Abstract base classes, template method | [`recsys/base.py`](recsys/base.py): `Recommender` → `ScoringRecommender` → [`PopularityRecommender`](recsys/models/popularity.py), [`SASRec`](recsys/models/sasrec.py); `Recommender` → `GenerativeRecommender` → [`TIGER`](recsys/models/tiger.py) | A scoring model writes only `fit` and `score_all`; removing items the user already has and taking the top k are shared. A generative model writes only `fit` and `generate`; turning Semantic IDs back into items and checking them is shared. Evaluation did not change when TIGER joined |
+| Template method in a plain ABC | [`recsys/semantic_ids.py`](recsys/semantic_ids.py): `SemanticIdTokenizer` → `ResidualKMeansTokenizer`, `RQVAETokenizer` | A tokenizer writes only `quantize` (vectors to codes); the collision code, lookups both ways and the prefix tree that constrains beam search are shared |
 | Wrapping decorator | [`recsys/decorators.py`](recsys/decorators.py): `@timed` | Records how long each call takes in the active run log; `functools.wraps` and `ParamSpec` keep the signature for callers and for mypy |
 | Registering decorator factory | [`recsys/metrics.py`](recsys/metrics.py): `@metric("recall")` | Adds a metric to a registry and returns the function unchanged; a duplicate name fails at import. Evaluation computes every registered metric, so adding one needs no change there |
 | Context manager with a `ContextVar` | [`recsys/runlog.py`](recsys/runlog.py): `with RunLog() as log:` | Makes one run log active for the current thread or asyncio task; nested runs restore the outer log, even when the block raises. It records which model was built (the metaclass adds it), how long each step took, and the scores, and is saved as JSON under `runs/` |
 | Frozen dataclasses, `NamedTuple` | [`recsys/config.py`](recsys/config.py), [`recsys/data.py`](recsys/data.py): `Split`, `Review`, `RemoteFile` | Configurations and data splits cannot change after they are built, so the values recorded for a run are the values it used |
 | Context manager that is also a decorator | [`recsys/decorators.py`](recsys/decorators.py): `with seeded(67):` (`contextlib.contextmanager`) | Seeds `random` and `torch` (CPU, MPS, CUDA) for one block and restores the previous state afterwards, even when the block raises; the seed lives in the model's configuration, so the run log records it |
-| Composition (*has-a*) | [`recsys/models/sasrec.py`](recsys/models/sasrec.py): `SASRec` has a `SASRecNet(nn.Module)` | `SASRec` *is a* `ScoringRecommender` and *has a* network, instead of inheriting from both `Recommender` and `nn.Module`, whose `__init__` and `__setattr__` rules would otherwise mix |
+| Composition (*has-a*) | [`recsys/models/sasrec.py`](recsys/models/sasrec.py): `SASRec` has a `SASRecNet(nn.Module)`; `TIGER` has a `TIGERNet` and a `SemanticIdTokenizer`; `RQVAETokenizer` has an `RQVAE` | `SASRec` *is a* `ScoringRecommender` and *has a* network, instead of inheriting from both `Recommender` and `nn.Module`, whose `__init__` and `__setattr__` rules would otherwise mix |
 | Decorator factory that keeps results on disk | [`recsys/decorators.py`](recsys/decorators.py): `@disk_cache("item_embeddings")` | Stores each result as a pickle keyed by the SHA-256 of the function's name, a `version` and its arguments bound by `inspect.signature` and written as sorted JSON, so the key is the same in every process (unlike `hash()`); arguments JSON cannot write raise `TypeError`, and results are written to a temporary file and renamed. Encoding the 12,101 item texts takes 69 s once, then loads in 0.01 s |
 
 Full-ranking evaluation ([`recsys/evaluate.py`](recsys/evaluate.py)) is a free function rather
@@ -125,7 +126,7 @@ evaluation, so my numbers can sit next to published ones.
 | TIGER (independent reimplementation) | 0.0594 | 0.0321 | [XiaoLongtaoo/TIGER](https://github.com/XiaoLongtaoo/TIGER) |
 | Popularity (this repo) | 0.0115 | 0.0055 | `scripts/run.py --model popularity` |
 | SASRec (this repo) | 0.0539 | 0.0281 | `scripts/run.py --model sasrec`, seed 67, stopped at epoch 160 (best validation at 110) |
-| TIGER (this repo) | – | – | not run yet |
+| TIGER (this repo) | 0.0594 | 0.0340 | `scripts/run.py --model tiger`, seed 67, stopped at step 18,000 (best validation at 12,000), 4.5 h on an Apple M5 |
 
 ## Development
 
@@ -163,6 +164,43 @@ Each item becomes one sentence with TIGER's fields in its order (the paper does 
 format), for example `Title: OPI Nail Lacquer, Simmer and Shimmer, 0.5-Fluid Ounce; Price: $12.00;
 Brand: OPI; Categories: Beauty > Makeup > Nails > Nail Polish`.
 
+Train TIGER. Run `embed_items.py` first; TIGER then reads the vectors from the cache and needs
+no extra:
+
+```bash
+uv run python scripts/run.py --model tiger           # at most about 9 hours on an Apple M5 (MPS)
+uv run python scripts/run.py --model tiger --fresh   # throw the checkpoint away and start over
+```
+
+TIGER saves its training to `checkpoints/tiger.pt` after every validation check (every 2,000
+steps, about 30 minutes): Semantic IDs, network, optimizer, schedule, step, best weights so far
+and the random number state. If the run stops, the same command resumes it, reading the same
+batches an uninterrupted run would (a test checks the resumed model is identical). Once
+training has finished, the command only loads the best weights and scores them. A checkpoint
+written with another configuration is refused.
+
+### How this TIGER differs from the paper
+
+Each change is written down where it is made ([`recsys/config.py`](recsys/config.py),
+[`recsys/semantic_ids.py`](recsys/semantic_ids.py), [`recsys/models/tiger.py`](recsys/models/tiger.py)).
+
+- **RQ-VAE training.** With the paper's recipe (Adagrad at 0.4) every item ends up on one code:
+  Sentence-T5 vectors have length 1 and vary little (summed variance 0.16), so the decoder can
+  rebuild the average vector and ignore the codes. Standardizing each dimension, AdamW at 0.001,
+  and restarting unused codes for the first 900 of 1,000 epochs gives all 256 codes in use at
+  every level. In the reported run 636 of the 12,101 items (5.3%) share their three codes with
+  another item (at most 7), which the fourth code tells apart. The codes vary a little between
+  fits with the same seed (floating-point differences over 1,000 epochs), so the checkpoint
+  keeps them.
+- **No user token.** The paper hashes each user into one of 2,000 tokens. `recommend` receives
+  histories, not users, so SASRec and TIGER see the same input.
+- **Positions.** Learned position embeddings instead of T5's relative position buckets.
+- **Training length.** The paper trains 200,000 steps, over 40 hours on an Apple M5 (about
+  0.8 s a step). Here training runs at most 40,000 steps and stops earlier when validation
+  NDCG@10 has not improved for 3 checks (one every 2,000 steps), as SASRec does.
+- **Seen items.** Beam search skips items already in the history at the last code, as SASRec's
+  ranking does, so both models are scored the same way.
+
 ## Roadmap
 
 1. Package skeleton and test setup (pytest, ruff, mypy, CI)
@@ -173,6 +211,6 @@ Brand: OPI; Categories: Beauty > Makeup > Nails > Nail Polish`.
 6. Popularity baseline
 7. SASRec
 8. Item text embeddings (Sentence-T5)
-9. Semantic IDs with residual k-means
+9. Semantic IDs: residual k-means and RQ-VAE, with collision codes
 10. TIGER: sequence-to-sequence model and constrained beam search
-11. RQ-VAE Semantic IDs, three seeds, results table
+11. More seeds for SASRec and TIGER
