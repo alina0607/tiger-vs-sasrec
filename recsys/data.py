@@ -19,6 +19,9 @@ from typing import NamedTuple
 
 from recsys.decorators import timed
 
+# Where the downloaded files are kept unless a script is told otherwise.
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "raw"
+
 _BASE_URL = "https://snap.stanford.edu/data/amazon/productGraph/categoryFiles/"
 
 

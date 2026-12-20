@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-embed = ["sentence-transformers>=2.2"]   # item text -> Sentence-T5 vectors (step 8)
+embed = ["sentence-transformers>=6.3"]   # item text -> Sentence-T5 vectors (step 8)
 
 [tool.setuptools.packages.find]
 include = ["recsys*"]
@@ -23,7 +23,7 @@ include = ["recsys*"]
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 # Class-diagram tool (scripts/update_diagram.py), pinned to a commit of its repo.
-cartograph = { git = "https://github.com/alina0607/cartograph", subdirectory = "extractor", rev = "37a50ee7dd5b5c5cd6ed33a1d54b0fff4cd1ba63" }
+cartograph = { git = "https://github.com/alina0607/cartograph", subdirectory = "extractor", rev = "9056ff8519bb0ea72d8c9313ccb517ca243e345d" }
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -54,6 +54,11 @@ python_version = "3.11"
 warn_unused_configs = true
 warn_return_any = true
 disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# Only the `embed` extra installs it; CI type-checks without it.
+module = "sentence_transformers.*"
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # Test functions take pytest fixtures and return nothing; annotating every

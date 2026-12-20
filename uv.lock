@@ -108,7 +108,7 @@ wheels = [
 [[package]]
 name = "cartograph"
 version = "0.1.0"
-source = { git = "https://github.com/alina0607/cartograph?subdirectory=extractor&rev=37a50ee7dd5b5c5cd6ed33a1d54b0fff4cd1ba63#37a50ee7dd5b5c5cd6ed33a1d54b0fff4cd1ba63" }
+source = { git = "https://github.com/alina0607/cartograph?subdirectory=extractor&rev=9056ff8519bb0ea72d8c9313ccb517ca243e345d#9056ff8519bb0ea72d8c9313ccb517ca243e345d" }
 dependencies = [
     { name = "tree-sitter" },
     { name = "tree-sitter-go" },
@@ -1648,7 +1648,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "sentence-transformers", marker = "extra == 'embed'", specifier = ">=2.2" },
+    { name = "sentence-transformers", marker = "extra == 'embed'", specifier = ">=6.3" },
     { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.2" },
     { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cpu" },
 ]
@@ -1656,7 +1656,7 @@ provides-extras = ["embed"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "cartograph", git = "https://github.com/alina0607/cartograph?subdirectory=extractor&rev=37a50ee7dd5b5c5cd6ed33a1d54b0fff4cd1ba63" },
+    { name = "cartograph", git = "https://github.com/alina0607/cartograph?subdirectory=extractor&rev=9056ff8519bb0ea72d8c9313ccb517ca243e345d" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "pre-commit", specifier = ">=4.7.0" },
     { name = "pytest", specifier = ">=9.2.0" },
